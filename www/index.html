@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<title>Controle Aether</title>
+<style>
+  body{margin:0;padding:40px 16px;background:#111;color:#fff;font:16px sans-serif;text-align:center;user-select:none;touch-action:none}
+  input{width:40%;padding:10px;font-size:16px}
+  button{padding:18px 0;margin:4px;width:30%;font-size:17px;border:0;border-radius:12px;background:#333;color:#fff;touch-action:none}
+  button.on{background:#08c}
+  #trigger{width:94%;padding:44px 0;background:#155}
+</style>
+<input id="ip" placeholder="IP do PC" inputmode="decimal"> <input id="code" placeholder="Código" inputmode="numeric">
+<p id="status">Digite o IP e o código que aparecem no título da janela do PC.</p>
+<button id="trigger">GATILHO</button>
+<button data-k="Escape">Voltar</button><button data-k="m">Menu</button><button data-k=" ">Pular</button>
+<br><button data-k="w">▲</button>
+<br><button data-k="a">◀</button><button data-k="s">▼</button><button data-k="d">▶</button>
+<br><button id="center" style="width:94%">Centralizar mira</button>
+<script>
+const $ = (id) => document.getElementById(id);
+let yaw = 0, pitch = 0, yaw0 = null, pitch0 = 0, trigger = false, busy = false;
+const keys = new Set();
+for (const f of ['ip', 'code']) { $(f).value = localStorage.getItem(f) || ''; $(f).oninput = () => localStorage.setItem(f, $(f).value); }
+addEventListener('deviceorientation', (e) => {
+  if (e.alpha == null) return;
+  yaw = e.alpha; pitch = e.beta;
+  if (yaw0 == null) { yaw0 = yaw; pitch0 = pitch; }
+});
+$('center').onclick = () => { yaw0 = yaw; pitch0 = pitch; };
+const hold = (b, set) => {
+  b.onpointerdown = (e) => { b.setPointerCapture(e.pointerId); b.classList.add('on'); set(true); };
+  b.onpointerup = b.onpointercancel = () => { b.classList.remove('on'); set(false); };
+};
+hold($('trigger'), (v) => trigger = v);
+for (const b of document.querySelectorAll('[data-k]')) hold(b, (v) => v ? keys.add(b.dataset.k) : keys.delete(b.dataset.k));
+const clamp = (v) => Math.max(0, Math.min(1, v));
+setInterval(async () => {
+  const ip = $('ip').value.trim().replace(',', '.'), code = $('code').value.trim();
+  if (!ip || code.length !== 4 || busy) return;
+  const dyaw = yaw0 == null ? 0 : ((yaw - yaw0 + 540) % 360) - 180;
+  const dpitch = yaw0 == null ? 0 : pitch - pitch0;
+  busy = true;
+  try {
+    const r = await fetch(`http://${ip}:8765/`, { method: 'POST', signal: AbortSignal.timeout(1000),
+      body: JSON.stringify({ code, x: clamp(.5 - dyaw / 40), y: clamp(.5 - dpitch / 30), trigger, keys: [...keys] }) });
+    $('status').textContent = r.ok ? (yaw0 == null ? 'Conectado, mas sem sensor de movimento.' : 'Conectado') : 'Código errado';
+  } catch { $('status').textContent = 'Sem conexão com o PC'; }
+  busy = false;
+}, 33);
+</script>
