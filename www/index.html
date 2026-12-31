@@ -9,7 +9,19 @@
   button.on{background:#08c}
   #pad{height:200px;margin:4px;border:2px dashed #555;border-radius:12px;line-height:200px;color:#888;touch-action:none}
   #trigger{width:94%;padding:44px 0;background:#155}
+  .big{width:94%;padding:40px 0;margin:10px;font-size:24px;background:#155}
+  [hidden]{display:none!important}
+  body.vr{padding:0;background:#000;overflow:hidden}
+  #video{position:fixed;inset:0;width:100%;height:100%;object-fit:fill;background:#000}
+  #vrform{position:relative;padding:12px}
 </style>
+<div id="menu">
+  <h2>Como você quer usar?</h2>
+  <button class="big" id="modoControle">Controle</button>
+  <button class="big" id="modoVR">VR (VR Box)</button>
+  <p>No programa do PC aparecem o IP e o código no título da janela.</p>
+</div>
+<div id="controle" hidden>
 <input id="ip" placeholder="IP do PC" inputmode="decimal"> <input id="code" placeholder="Código" inputmode="numeric">
 <p id="status">Digite o IP e o código que aparecem no título da janela do PC.</p>
 <div id="pad">Arraste o dedo aqui para mirar</div>
@@ -19,11 +31,21 @@
 <br><button data-k="a">◀</button><button data-k="s">▼</button><button data-k="d">▶</button>
 <br><button id="center" style="width:94%">Centralizar mira</button>
 <button id="sensor" style="width:94%">Sensor de movimento: desligado</button>
+</div>
+<div id="vr" hidden>
+  <video id="video" autoplay muted playsinline></video>
+  <div id="vrform">
+    <input id="vrip" placeholder="IP do PC" inputmode="decimal"> <input id="vrcode" placeholder="Código" inputmode="numeric">
+    <p id="vrstatus">Cabo: ligue a "Ancoragem USB" do celular e use o IP dessa conexão. Depois de entrar, encaixe no VR Box. O botão voltar sai.</p>
+    <button class="big" id="entrar">Entrar em VR</button>
+  </div>
+</div>
 <script>
 const $ = (id) => document.getElementById(id);
 let yaw = 0, pitch = 0, yaw0 = null, pitch0 = 0, trigger = false, busy = false;
 const keys = new Set();
 let px = .5, py = .5, last = null, useSensor = false;
+let mode = null;
 for (const f of ['ip', 'code']) { $(f).value = localStorage.getItem(f) || ''; $(f).oninput = () => localStorage.setItem(f, $(f).value); }
 addEventListener('deviceorientation', (e) => {
   if (e.alpha == null) return;
@@ -50,6 +72,7 @@ hold($('trigger'), (v) => trigger = v);
 for (const b of document.querySelectorAll('[data-k]')) hold(b, (v) => v ? keys.add(b.dataset.k) : keys.delete(b.dataset.k));
 const clamp = (v) => Math.max(0, Math.min(1, v));
 setInterval(async () => {
+  if (mode !== 'controle') return;
   const ip = $('ip').value.trim().replace(',', '.'), code = $('code').value.trim();
   if (!ip || code.length !== 4 || busy) return;
   const dyaw = !useSensor || yaw0 == null ? 0 : ((yaw - yaw0 + 540) % 360) - 180;
@@ -62,4 +85,77 @@ setInterval(async () => {
   } catch { $('status').textContent = 'Sem conexão com o PC'; }
   busy = false;
 }, 33);
+
+// ---- menu ----
+const plugin = (name) => window.Capacitor?.Plugins?.[name];
+const open = (m) => {
+  mode = m; history.pushState({ m }, '');
+  $('menu').hidden = true; $(m === 'vr' ? 'vr' : 'controle').hidden = false;
+};
+addEventListener('popstate', () => location.reload()); // botão voltar do Android: volta ao menu
+$('modoControle').onclick = () => open('controle');
+$('modoVR').onclick = () => { open('vr'); $('vrip').value = $('ip').value; $('vrcode').value = $('code').value; };
+
+// ---- VR: manda a câmera e o giro da cabeça, mostra a imagem que o PC desenha ----
+async function enterVR() {
+  const ip = $('vrip').value.trim().replace(',', '.'), code = $('vrcode').value.trim();
+  if (!ip || code.length !== 4) { $('vrstatus').textContent = 'Digite o IP e o código de 4 números.'; return; }
+  localStorage.setItem('ip', ip); localStorage.setItem('code', code);
+  $('entrar').disabled = true; $('vrstatus').textContent = 'Conectando…';
+  let pc, camera;
+  try {
+    await plugin('ScreenOrientation')?.lock({ orientation: 'landscape' });
+    await plugin('StatusBar')?.hide().catch(() => {});
+    document.documentElement.requestFullscreen?.().catch(() => {});
+    navigator.wakeLock?.request('screen').catch(() => {});
+    camera = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: 'environment', width: { ideal: 960 }, height: { ideal: 540 }, frameRate: { ideal: 30 } } });
+    pc = new RTCPeerConnection();
+    pc.addTrack(camera.getVideoTracks()[0], camera);
+    const head = pc.createDataChannel('head', { ordered: false, maxRetransmits: 0 });
+    const send = (e) => {
+      if (head.readyState === 'open' && head.bufferedAmount < 2000) head.send(JSON.stringify({ a: e.alpha, b: e.beta, g: e.gamma, o: screen.orientation?.angle ?? window.orientation ?? 0 }));
+    };
+    addEventListener('deviceorientation', send);
+    let last = { alpha: null };
+    addEventListener('deviceorientation', (e) => { last = e; });
+    setInterval(() => send(last), 200); // mantém a ligação viva mesmo com o celular parado
+    pc.ontrack = (e) => {
+      $('video').srcObject = new MediaStream([e.track]);
+      try { e.receiver.jitterBufferTarget = 0; } catch {}
+      try { e.receiver.playoutDelayHint = 0; } catch {}
+      $('video').play().catch(() => {});
+    };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'connected') { document.body.className = 'vr'; $('vrform').hidden = true; }
+      if (['failed', 'disconnected', 'closed'].includes(pc.connectionState)) {
+        document.body.className = ''; $('vrform').hidden = false;
+        $('vrstatus').textContent = 'A ligação caiu. Aperte voltar e entre de novo.';
+      }
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise((done) => {
+      if (pc.iceGatheringState === 'complete') return done();
+      pc.onicegatheringstatechange = () => pc.iceGatheringState === 'complete' && done();
+      setTimeout(done, 1500);
+    });
+    const long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height);
+    const r = await fetch(`http://${ip}:8765/rtc`, { method: 'POST', signal: AbortSignal.timeout(10000),
+      body: JSON.stringify({ code, sdp: pc.localDescription.sdp, aspect: long / short }) });
+    const text = await r.text();
+    if (!r.ok) throw new Error(r.status === 403 ? 'Código errado' : text);
+    await pc.setRemoteDescription({ type: 'answer', sdp: text });
+    try { // a câmera precisa chegar nítida ao PC para achar os dedos
+      const s = pc.getSenders()[0], p = s.getParameters();
+      p.degradationPreference = 'maintain-resolution';
+      if (p.encodings?.[0]) p.encodings[0].maxBitrate = 6e6;
+      await s.setParameters(p);
+    } catch {}
+    $('vrstatus').textContent = 'Ligando o vídeo…';
+  } catch (e) {
+    pc?.close(); camera?.getTracks().forEach((t) => t.stop());
+    $('entrar').disabled = false;
+    $('vrstatus').textContent = 'Não deu: ' + (e.name === 'TimeoutError' || e.name === 'TypeError' ? 'sem conexão com o PC' : e.name === 'NotAllowedError' ? 'permita o uso da câmera' : e.message);
+  }
+}
+$('entrar').onclick = enterVR;
 </script>
